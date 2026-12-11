@@ -88,7 +88,7 @@ h1{font-family:var(--display);font-weight:400;font-size:clamp(32px,11vw,48px);li
     <h1>MONSTER<br>FACILITY</h1>
     <p>You are the monster. The gorilla bots are running.</p>
     <ol>
-      <li><b>Quest VR:</b> Push off the floor &amp; walls with your hands to run like a gorilla!</li>
+      <li><b>Quest VR:</b> The floor is right under your hands — push off and run like a gorilla!</li>
       <li>Grab bots with Trigger/Grip, pull limbs apart with your hands, or rip them in half with both triggers!</li>
     </ol>
     <div class="pick"><button id="bNormal" aria-pressed="true">Normal mode<br><small>sparks and bolts</small></button><button id="bBlood" aria-pressed="false">Blood mode<br><small>sprays, pools, splats</small></button></div>
@@ -134,7 +134,7 @@ function quatToMat(q,p=[0,0,0]){
   return new Float32Array([1-(yy+zz),xy+wz,xz-wy,0, xy-wz,1-(xx+zz),yz+wx,0, xz+wy,yz-wx,1-(xx+yy),0, p[0],p[1],p[2],1]);
 }
 
-/* ---------- WebGL (xrCompatible enabled) ---------- */
+/* ---------- WebGL ---------- */
 const $=id=>document.getElementById(id);
 const cv=$('gl');
 const gl=cv.getContext('webgl',{antialias:true,powerPreference:'high-performance',xrCompatible:true});
@@ -819,6 +819,7 @@ const hands=[makeHand(-1),makeHand(1)];
 const xr={
   session:null,refSpace:null,glLayer:null,
   headPos:[0,1.6,0],headForward:[0,0,-1],headUp:[0,1,0],headRight:[1,0,0],
+  floorY:0,
   sources:[null,null],
   hands:[
     {active:false,world:[0,0,0],local:[0,0,0],prevLocal:[0,0,0],dir:[0,0,-1],up:[0,1,0],grabbed:false,prevGrab:false,trigger:false,prevTrigger:false,pullStart:null,snapCd:0},
@@ -849,10 +850,10 @@ function axes(){
 const eyePos=()=>S.xr?xr.headPos:[cam.x,EYE+Math.sin(S.walk)*.07,cam.z];
 const aspect=()=>(S.vr?W/2:W)/H;
 
-/* Gorilla Tag surface check (returns true if hand touches floor, ceiling, or wall) */
+/* Floor is right under your hands (relative to head height), plus walls & ceiling */
 function handTouchesWorld(p){
   const r=0.14;
-  if(p[1]<=r)return true;
+  if(p[1]<=xr.floorY+r)return true;
   if(p[1]>=WH-r)return true;
   const c=Math.floor(p[0]/T),row=Math.floor(p[2]/T);
   for(let dr=-1;dr<2;dr++)for(let dc=-1;dc<2;dc++){
@@ -876,6 +877,8 @@ function updateXR(frame,dt){
     xr.headRight=hr;xr.headUp=hu;xr.headForward=hf;
     const hp=rotYVec([p.x,p.y,p.z],cam.yaw);
     xr.headPos=[cam.x+hp[0],cam.y+hp[1],cam.z+hp[2]];
+    /* Place playable floor ~0.72m below your head so your hands reach it immediately */
+    xr.floorY=xr.headPos[1]-0.72;
   }
 
   let push=[0,0,0],pushingHands=0;
@@ -905,7 +908,6 @@ function updateXR(frame,dt){
     const btnA=pad?(pad.buttons[4]?.pressed||pad.buttons[5]?.pressed):false;
     if(btnA&&S.hold)release(12);
 
-    /* Snap Turn on right thumbstick */
     if(side===1&&pad&&pad.axes.length>=4){
       hd.snapCd=Math.max(0,hd.snapCd-dt);
       const axX=pad.axes[2];
@@ -916,7 +918,6 @@ function updateXR(frame,dt){
       }
     }
 
-    /* Gorilla Locomotion: push off surfaces when hand touches floor/wall */
     const touching=handTouchesWorld(hd.world);
     if(touching){
       if(!hd.grabbed){
@@ -936,13 +937,12 @@ function updateXR(frame,dt){
       hd.prevLocal=[...loc];
     }
 
-    /* XR Grabbing & Ripping */
     const h=S.hold;
     if(!h){
       if(hd.trigger&&!hd.prevTrigger){
         for(const b of bots){
           if(b.state==='held'||b.state==='flying')continue;
-          if(vlen(sub(botCentre(b),hd.world))<1.15){
+          if(vlen(sub(botCentre(b),hd.world))<1.25){
             grab(b);
             xrPulse(side,.7,45);
             break;
@@ -951,10 +951,9 @@ function updateXR(frame,dt){
       }
     }else if(h.phase==='hold'){
       if(hd.trigger&&!hd.prevTrigger){
-        /* Check if both hands are triggering near chest -> Rip in half! */
         const other=xr.hands[1-side];
         const chestW=xform(bodyM(h.bot),[0,1.05,.25]);
-        if(other.trigger&&vlen(sub(hd.world,chestW))<.85&&vlen(sub(other.world,chestW))<.85&&!h.tear){
+        if(other.trigger&&vlen(sub(hd.world,chestW))<.9&&vlen(sub(other.world,chestW))<.9&&!h.tear){
           const span=sub(xr.hands[1].world,xr.hands[0].world);
           const axis=Math.abs(span[1])>Math.hypot(span[0],span[2])*1.1?'y':'x';
           if(startTear(axis)){
@@ -962,8 +961,7 @@ function updateXR(frame,dt){
             xrPulse(0,.8,50);xrPulse(1,.8,50);
           }
         }else if(!h.tear&&!h.carry){
-          /* Check proximity to any bot limb/part */
-          let bestK=null,bestD=.55;
+          let bestK=null,bestD=.6;
           for(const k in h.bot.parts){
             if(!available(h.bot,k))continue;
             const p=h.bot.parts[k];
@@ -979,7 +977,6 @@ function updateXR(frame,dt){
         }
       }
 
-      /* Continuous pulling / tearing with real hand distance */
       if(h.tear){
         if(xr.hands[0].trigger&&xr.hands[1].trigger){
           const curGap=vlen(sub(xr.hands[1].world,xr.hands[0].world));
@@ -1005,34 +1002,29 @@ function updateXR(frame,dt){
     }
   }
 
-  /* Apply Gorilla Locomotion velocity & gravity */
+  /* Gorilla Locomotion: no ground height clamp so floor stays right under your hands */
   if(pushingHands>0){
     const avg=mulS(push,1/pushingHands);
-    const mult=1.22; /* Gorilla Tag launch boost */
+    const mult=1.35;
     cam.x+=avg[0]*mult;
     cam.y+=avg[1]*mult;
     cam.z+=avg[2]*mult;
     if(dt>.001){
-      cam.vx=lerp(cam.vx,(avg[0]*mult)/dt,.65);
-      cam.vy=lerp(cam.vy,(avg[1]*mult)/dt,.65);
-      cam.vz=lerp(cam.vz,(avg[2]*mult)/dt,.65);
+      cam.vx=lerp(cam.vx,(avg[0]*mult)/dt,.7);
+      cam.vy=lerp(cam.vy,(avg[1]*mult)/dt,.7);
+      cam.vz=lerp(cam.vz,(avg[2]*mult)/dt,.7);
     }
   }else{
-    cam.vy-=13.5*dt;
+    cam.vy-=12*dt;
     cam.x+=cam.vx*dt;
     cam.y+=cam.vy*dt;
     cam.z+=cam.vz*dt;
-    cam.vx*=Math.pow(.35,dt);
-    cam.vz*=Math.pow(.35,dt);
+    cam.vx*=Math.pow(.45,dt);
+    cam.vz*=Math.pow(.45,dt);
   }
 
-  if(cam.y<0){
-    cam.y=0;
-    if(cam.vy<0)cam.vy=0;
-    cam.vx*=Math.pow(.02,dt);
-    cam.vz*=Math.pow(.02,dt);
-  }
-  if(cam.y>WH-1.8)cam.y=WH-1.8;
+  if(cam.y>WH-1.5)cam.y=WH-1.5;
+  if(cam.y<-3.5)cam.y=-3.5;
   [cam.x,cam.z]=collide(cam.x,cam.z,.55);
 }
 
@@ -1475,7 +1467,6 @@ function drawView(eye,ax,vp){
   const g=bloodMode?S.gore:0,tint=[1,1-.7*g,1-.7*g],wet=g>.2?1:0;
 
   if(S.xr){
-    /* True 3D spatial depth for Quest hands and bots */
     if(held&&h.tear)drawTear(held);
     else if(held)drawBot(held);
     for(const d of debris)if(d.carried>0)drawNode(d.n,IDENT);
@@ -1555,7 +1546,6 @@ function renderXR(frame){
   updateLights(eye);
   buildParticles(eye);
 
-  /* World-to-player transform (player position + snap-turn yaw) */
   const worldToPlayer=mul(compose([0,0,0],[0,-cam.yaw,0],[1,1,1]),compose([-cam.x,-cam.y,-cam.z],[0,0,0],[1,1,1]));
 
   for(const view of pose.views){
