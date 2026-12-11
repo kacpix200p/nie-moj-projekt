@@ -88,7 +88,7 @@ h1{font-family:var(--display);font-weight:400;font-size:clamp(32px,11vw,48px);li
     <h1>MONSTER<br>FACILITY</h1>
     <p>You are the monster. The gorilla bots are running.</p>
     <ol>
-      <li><b>Quest VR:</b> The floor is right under your hands — push off and run like a gorilla!</li>
+      <li><b>Quest VR:</b> Left stick walks, floor is right under your hands — push off and run like a gorilla!</li>
       <li>Grab bots with Trigger/Grip, pull limbs apart with your hands, or rip them in half with both triggers!</li>
     </ol>
     <div class="pick"><button id="bNormal" aria-pressed="true">Normal mode<br><small>sparks and bolts</small></button><button id="bBlood" aria-pressed="false">Blood mode<br><small>sprays, pools, splats</small></button></div>
@@ -424,7 +424,9 @@ function makeBot(x,z){
   const body=node({mesh:set.torso,kids:Object.values(parts).map(p=>p.node)});
   return{x,y:0,z,yaw:rand(0,6.3),tilt:0,body,visor,parts,alive:true,state:'walk',timer:0,idle:0,tx:x,tz:z,prev:null,phase:rand(0,6),scared:false,stumps:[],drip:0};
 }
-const botM=b=>compose([b.x,b.y,b.z],[b.tilt,b.yaw,0],[1,1,1]);
+/* 2x smaller when held in your hands */
+const botScale=b=>b.state==='held'?0.5:1.0;
+const botM=b=>{const sc=botScale(b);return compose([b.x,b.y,b.z],[b.tilt,b.yaw,0],[sc,sc,sc])};
 const bodyM=b=>mul(botM(b),localM(b.body));
 const partM=(b,p)=>mul(bodyM(b),localM(p.node));
 const available=(b,k)=>!b.parts[k].gone&&(k!=='core'||b.parts.plate.gone);
@@ -808,7 +810,7 @@ function updateFx(dt){
   }
 }
 
-/* ---------- state & WebXR Gorilla Locomotion ---------- */
+/* ---------- state & WebXR Gorilla Locomotion + Left Stick ---------- */
 const EYE=2.6,FOV=1.22,BOT_COUNT=8;
 const S={playing:false,vr:false,xr:false,hold:null,parts:0,scrapped:0,slow:0,shake:0,time:0,walk:0,gore:0,kx:0,ky:0};
 const cam={x:10.5*T,y:0,z:11.4*T,vx:0,vy:0,vz:0,yaw:0,pitch:-.1};
@@ -850,7 +852,6 @@ function axes(){
 const eyePos=()=>S.xr?xr.headPos:[cam.x,EYE+Math.sin(S.walk)*.07,cam.z];
 const aspect=()=>(S.vr?W/2:W)/H;
 
-/* Floor is right under your hands (relative to head height), plus walls & ceiling */
 function handTouchesWorld(p){
   const r=0.14;
   if(p[1]<=xr.floorY+r)return true;
@@ -877,11 +878,11 @@ function updateXR(frame,dt){
     xr.headRight=hr;xr.headUp=hu;xr.headForward=hf;
     const hp=rotYVec([p.x,p.y,p.z],cam.yaw);
     xr.headPos=[cam.x+hp[0],cam.y+hp[1],cam.z+hp[2]];
-    /* Place playable floor ~0.72m below your head so your hands reach it immediately */
     xr.floorY=xr.headPos[1]-0.72;
   }
 
   let push=[0,0,0],pushingHands=0;
+  let stickFwd=0,stickSide=0;
   xr.sources=[null,null];
 
   for(const src of xr.session.inputSources){
@@ -908,6 +909,16 @@ function updateXR(frame,dt){
     const btnA=pad?(pad.buttons[4]?.pressed||pad.buttons[5]?.pressed):false;
     if(btnA&&S.hold)release(12);
 
+    /* Left joystick smooth movement */
+    if(side===0&&pad&&pad.axes.length>=4){
+      const lx=pad.axes[2],ly=pad.axes[3];
+      if(Math.hypot(lx,ly)>.15){
+        stickSide=lx;
+        stickFwd=-ly;
+      }
+    }
+
+    /* Right joystick snap turn */
     if(side===1&&pad&&pad.axes.length>=4){
       hd.snapCd=Math.max(0,hd.snapCd-dt);
       const axX=pad.axes[2];
@@ -1000,6 +1011,17 @@ function updateXR(frame,dt){
     }else if(h.phase==='torn'&&hd.trigger&&!hd.prevTrigger&&h.torn.t>1){
       h.torn.t=99;
     }
+  }
+
+  /* Apply left joystick movement */
+  const sLen=Math.hypot(stickFwd,stickSide);
+  if(sLen>.05){
+    const flatF=norm([xr.headForward[0],0,xr.headForward[2]]);
+    const flatR=norm([xr.headRight[0],0,xr.headRight[2]]);
+    const moveSp=5.2*dt/Math.max(1,sLen);
+    cam.x+=(flatF[0]*stickFwd+flatR[0]*stickSide)*moveSp;
+    cam.z+=(flatF[2]*stickFwd+flatR[2]*stickSide)*moveSp;
+    S.walk+=dt*8*Math.min(1,sLen);
   }
 
   /* Gorilla Locomotion: no ground height clamp so floor stays right under your hands */
@@ -1138,7 +1160,7 @@ function holdSpot(){
     const flatF=norm([ax.f[0],0,ax.f[2]]);
     const yaw=Math.atan2(-flatF[0],-flatF[2]);
     const eye=eyePos();
-    return{p:[eye[0]+flatF[0]*1.05,eye[1]-1.05,eye[2]+flatF[2]*1.05],yaw,d:1.05};
+    return{p:[eye[0]+flatF[0]*.85,eye[1]-.75,eye[2]+flatF[2]*.85],yaw,d:.85};
   }
   const yaw=S.vr?h.yaw:cam.yaw,d=clamp(2.85/(2*Math.tan(FOV/2)*aspect()),2.7,4.4);
   return{p:[cam.x-Math.sin(yaw)*d,EYE-1.3,cam.z-Math.cos(yaw)*d],yaw,d};
@@ -1295,7 +1317,7 @@ function updateHold(dt){
     if(k>=1)h.phase='hold';
   }else{
     [b.x,b.y,b.z]=spot.p;b.yaw=spot.yaw;b.tilt=0;
-    b.y+=Math.sin(S.time*3)*.02;
+    b.y+=Math.sin(S.time*3)*.015;
   }
   if(!S.vr&&!S.xr)cam.pitch=lerp(cam.pitch,-.06,Math.min(1,dt*7));
   if(h.carry){
@@ -1478,7 +1500,7 @@ function drawView(eye,ax,vp){
     if(held&&h.phase==='hold'&&!h.tear){
       for(const k in held.parts)if(available(held,k)){
         const p=held.parts[k],w=xform(partM(held,p),p.grip),on=h.sel===k;
-        draw(PRIM.ball,compose(w,[0,0,0],[on?.08:.05,on?.08:.05,on?.08:.05]),on?[1,.8,.2]:[.3,1,.9],1);
+        draw(PRIM.ball,compose(w,[0,0,0],[on?.06:.035,on?.06:.035,on?.06:.035]),on?[1,.8,.2]:[.3,1,.9],1);
       }
     }
     return;
